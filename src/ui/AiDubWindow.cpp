@@ -374,18 +374,39 @@ QWidget *AiDubWindow::buildSettings()
     g->addLayout(langs, 0, 1);
 
     auto *voiceRu = new QComboBox(box);
+    voiceRu->addItem(T("Автоматически: мужчины — мужским, женщины — женским"), QStringLiteral("auto"));
     voiceRu->addItem(T("Дмитрий (мужской)"), QStringLiteral("dmitri"));
     voiceRu->addItem(T("Денис (мужской)"), QStringLiteral("denis"));
     voiceRu->addItem(T("Руслан (мужской)"), QStringLiteral("ruslan"));
     voiceRu->addItem(T("Ирина (женский)"), QStringLiteral("irina"));
     voiceRu->setCurrentIndex(qMax(0, voiceRu->findData(s.voiceRu)));
+    auto *voiceRuMale = new QComboBox(box);
+    voiceRuMale->addItem(T("Дмитрий"), QStringLiteral("dmitri"));
+    voiceRuMale->addItem(T("Денис"), QStringLiteral("denis"));
+    voiceRuMale->addItem(T("Руслан"), QStringLiteral("ruslan"));
+    voiceRuMale->setCurrentIndex(qMax(0, voiceRuMale->findData(s.voiceRuMale)));
+    voiceRuMale->setToolTip(T("Мужской голос в автоматическом режиме; женский — Ирина"));
+    auto *maleLabel = new QLabel(T("мужской:"), box);
+    auto *voiceRuRow = new QHBoxLayout;
+    voiceRuRow->setContentsMargins(0, 0, 0, 0);
+    voiceRuRow->addWidget(voiceRu, 1);
+    voiceRuRow->addWidget(maleLabel);
+    voiceRuRow->addWidget(voiceRuMale);
+    auto syncMale = [voiceRu, voiceRuMale, maleLabel]() {
+        const bool autoMode = voiceRu->currentData().toString() == QLatin1String("auto");
+        voiceRuMale->setVisible(autoMode);
+        maleLabel->setVisible(autoMode);
+    };
+    syncMale();
+    connect(voiceRu, QOverload<int>::of(&QComboBox::currentIndexChanged), box, syncMale);
     auto *voiceKk = new QComboBox(box);
+    voiceKk->addItem(T("Автоматически (Iseke — мужской, Raya — женский)"), QStringLiteral("auto"));
     voiceKk->addItem(T("ISSAI (лучшее качество)"), QStringLiteral("issai"));
     voiceKk->addItem(T("Iseke"), QStringLiteral("iseke"));
     voiceKk->addItem(T("Raya"), QStringLiteral("raya"));
     voiceKk->setCurrentIndex(qMax(0, voiceKk->findData(s.voiceKk)));
     g->addWidget(new QLabel(T("Голос (русский):"), box), 1, 0);
-    g->addWidget(voiceRu, 1, 1);
+    g->addLayout(voiceRuRow, 1, 1);
     g->addWidget(new QLabel(T("Голос (казахский):"), box), 2, 0);
     g->addWidget(voiceKk, 2, 1);
 
@@ -456,6 +477,7 @@ QWidget *AiDubWindow::buildSettings()
         }
         n.voiceRu = voiceRu->currentData().toString();
         n.voiceKk = voiceKk->currentData().toString();
+        n.voiceRuMale = voiceRuMale->currentData().toString();
         n.speed = speed->value();
         n.duckDb = duck->value();
         n.whisper = whisper->currentData().toString();
@@ -471,7 +493,7 @@ QWidget *AiDubWindow::buildSettings()
     };
     for (QCheckBox *c : {ru, kk, gpu, subs, replace, real, def, backup})
         connect(c, &QCheckBox::toggled, this, saveAll);
-    for (QComboBox *c : {voiceRu, voiceKk, whisper, llm})
+    for (QComboBox *c : {voiceRu, voiceRuMale, voiceKk, whisper, llm})
         connect(c, QOverload<int>::of(&QComboBox::currentIndexChanged), this, saveAll);
     connect(speed, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, saveAll);
     connect(duck, QOverload<int>::of(&QSpinBox::valueChanged), this, saveAll);

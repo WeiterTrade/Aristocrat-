@@ -26,6 +26,8 @@
 #include <QTimer>
 #include <QtMath>
 #include <cmath>
+#include <algorithm>
+#include <QVector>
 
 namespace AiDub {
 
@@ -40,6 +42,14 @@ Settings Settings::load()
     s.llm = q.value(QStringLiteral("aidub/llm"), s.llm).toString();
     s.voiceRu = q.value(QStringLiteral("aidub/voiceRu"), s.voiceRu).toString();
     s.voiceKk = q.value(QStringLiteral("aidub/voiceKk"), s.voiceKk).toString();
+    s.voiceRuMale = q.value(QStringLiteral("aidub/voiceRuMale"), s.voiceRuMale).toString();
+    // Раньше по умолчанию был один голос — переводим старые настройки по умолчанию на «автоматически» (один раз)
+    if (!q.contains(QStringLiteral("aidub/voiceRuMale"))) {
+        if (s.voiceRu == QLatin1String("dmitri"))
+            s.voiceRu = QStringLiteral("auto");
+        if (s.voiceKk == QLatin1String("issai"))
+            s.voiceKk = QStringLiteral("auto");
+    }
     s.speed = q.value(QStringLiteral("aidub/speed"), s.speed).toDouble();
     s.duckDb = q.value(QStringLiteral("aidub/duckDb"), s.duckDb).toInt();
     s.subtitles = q.value(QStringLiteral("aidub/subtitles"), s.subtitles).toBool();
@@ -61,6 +71,7 @@ void Settings::save() const
     q.setValue(QStringLiteral("aidub/llm"), llm);
     q.setValue(QStringLiteral("aidub/voiceRu"), voiceRu);
     q.setValue(QStringLiteral("aidub/voiceKk"), voiceKk);
+    q.setValue(QStringLiteral("aidub/voiceRuMale"), voiceRuMale);
     q.setValue(QStringLiteral("aidub/speed"), speed);
     q.setValue(QStringLiteral("aidub/duckDb"), duckDb);
     q.setValue(QStringLiteral("aidub/subtitles"), subtitles);
@@ -101,6 +112,16 @@ static ModelFile piperVoice(const QString &lang, const QString &voice)
     return m;
 }
 
+// Голоса языка: [мужской, женский] в режиме «auto», иначе один выбранный
+static QStringList voicesFor(const Settings &s, const QString &lang)
+{
+    if (lang == QLatin1String("kk"))
+        return s.voiceKk == QLatin1String("auto") ? QStringList{QStringLiteral("iseke"), QStringLiteral("raya")} : QStringList{s.voiceKk};
+    if (s.voiceRu == QLatin1String("auto"))
+        return QStringList{s.voiceRuMale.isEmpty() ? QStringLiteral("dmitri") : s.voiceRuMale, QStringLiteral("irina")};
+    return QStringList{s.voiceRu};
+}
+
 QList<ModelFile> requiredModels(const Settings &s)
 {
     QList<ModelFile> out;
@@ -133,15 +154,16 @@ QList<ModelFile> requiredModels(const Settings &s)
         l.path = qEnvironmentVariable("AIDUB_LLM_MODEL");
     out << l;
     // Голоса (модель + её описание .json)
-    for (const QString &lang : s.langs) {
-        ModelFile m = piperVoice(lang, lang == QLatin1String("kk") ? s.voiceKk : s.voiceRu);
-        ModelFile j = m;
-        j.title = m.title + QStringLiteral(" — json");
-        j.url += QStringLiteral(".json");
-        j.path += QStringLiteral(".json");
-        j.size = 6000;
-        out << m << j;
-    }
+    for (const QString &lang : s.langs)
+        for (const QString &voice : voicesFor(s, lang)) {
+            ModelFile m = piperVoice(lang, voice);
+            ModelFile j = m;
+            j.title = m.title + QStringLiteral(" — json");
+            j.url += QStringLiteral(".json");
+            j.path += QStringLiteral(".json");
+            j.size = 6000;
+            out << m << j;
+        }
     return out;
 }
 
@@ -671,37 +693,165 @@ bool translate(const Ctx &c, const QList<Segment> &segs, const QString &src, con
 
 // ------------------------------------------------------------------ озвучка (Piper)
 
-bool speak(const Ctx &c, const QStringList &lines, const QString &lang, const QString &outDir)
+// Пол говорящего по высоте голоса (основной тон) в исходной речи: 0 — мужчина, 1 — женщина.
+// Короткие и неясные реплики берут пол соседних (один и тот же человек в диалоге).
+QVector<int> detectGenders(const Ctx &c, const QString &speechWav, const QList<Segment> &segs)
+{
+    const QString cache = c.path(QStringLiteral("genders.json"));
+    QVector<int> out(segs.size(), -1);
+    const QJsonArray saved = readJson(cache).array();
+    if (saved.size() == segs.size()) {
+        for (int i = 0; i < segs.size(); ++i)
+            out[i] = saved.at(i).toInt();
+        return out;
+    }
+    QFile f(speechWav);
+    if (!f.open(QIODevice::ReadOnly))
+        return QVector<int>(segs.size(), 0);
+    // Начало данных в WAV (16 кГц, моно, 16 бит)
+    const QByteArray head = f.read(4096);
+    qint64 dataPos = -1;
+    for (int p = 12; p + 8 <= head.size();) {
+        const quint32 len = quint32(uchar(head[p + 4])) | (quint32(uchar(head[p + 5])) << 8) | (quint32(uchar(head[p + 6])) << 16) |
+                            (quint32(uchar(head[p + 7])) << 24);
+        if (head.mid(p, 4) == "data") {
+            dataPos = p + 8;
+            break;
+        }
+        if (len > 1u << 20)
+            break;
+        p += 8 + int(len) + int(len & 1);
+    }
+    if (dataPos < 0)
+        return QVector<int>(segs.size(), 0);
+    constexpr int sr = 16000, frame = 640, hop = 320, minLag = sr / 400, maxLag = sr / 70;
+    QVector<double> pitch(segs.size(), 0);
+    for (int i = 0; i < segs.size(); ++i) {
+        if (i % 20 == 0)
+            c.report(Recognize, 100, T("определение голосов…") + QStringLiteral(" %1%").arg(i * 100 / qMax(1, int(segs.size()))));
+        const qint64 a = qint64(segs[i].start * sr), b = qint64(segs[i].end * sr);
+        if (b - a < frame * 2 || !f.seek(dataPos + a * 2))
+            continue;
+        const QByteArray raw = f.read(qMin<qint64>(b - a, sr * 20) * 2);
+        const int n = raw.size() / 2;
+        const auto *s = reinterpret_cast<const qint16 *>(raw.constData());
+        // Порог громкости: тихие кадры (паузы, дыхание) пропускаем
+        double peak = 0;
+        for (int k = 0; k < n; ++k)
+            peak = qMax(peak, std::abs(double(s[k])));
+        QVector<double> f0;
+        for (int pos = 0; pos + frame + maxLag < n; pos += hop) {
+            double energy = 0;
+            for (int k = 0; k < frame; ++k)
+                energy += double(s[pos + k]) * s[pos + k];
+            const double rms = std::sqrt(energy / frame);
+            if (rms < peak * 0.12 || rms < 200)
+                continue;
+            // Нормированная автокорреляция: лучший сдвиг = период основного тона
+            double corr[maxLag + 1] = {};
+            double best = 0;
+            int bestLag = 0;
+            for (int lag = minLag; lag <= maxLag; ++lag) {
+                double xy = 0, yy = 0;
+                for (int k = 0; k < frame; k += 2) {
+                    xy += double(s[pos + k]) * s[pos + k + lag];
+                    yy += double(s[pos + k + lag]) * s[pos + k + lag];
+                }
+                corr[lag] = xy / std::sqrt(qMax(1.0, energy / 2 * yy));
+                if (corr[lag] > best) {
+                    best = corr[lag];
+                    bestLag = lag;
+                }
+            }
+            // Против ошибки «на октаву ниже»: берём самый короткий период с почти той же корреляцией
+            for (int lag = minLag + 1; lag < bestLag; ++lag)
+                if (corr[lag] >= best * 0.9 && corr[lag] >= corr[lag - 1] && corr[lag] >= corr[lag + 1]) {
+                    bestLag = lag;
+                    break;
+                }
+            if (best > 0.5 && bestLag > 0)
+                f0 << double(sr) / bestLag;
+        }
+        if (f0.size() >= 6) {
+            std::sort(f0.begin(), f0.end());
+            pitch[i] = f0[f0.size() / 2];   // медиана — устойчиво к срывам
+        }
+    }
+    // Порог: ниже 160 Гц — мужской, выше 175 Гц — женский, между — по соседям
+    for (int i = 0; i < segs.size(); ++i)
+        out[i] = pitch[i] <= 0 ? -1 : pitch[i] < 160 ? 0 : pitch[i] > 175 ? 1 : -1;
+    auto neighbour = [&](int i) {
+        for (int d = 1; d < 6; ++d) {
+            if (i - d >= 0 && out[i - d] >= 0 && segs[i].start - segs[i - d].end < 4)
+                return out[i - d];
+            if (i + d < out.size() && out[i + d] >= 0 && segs[i + d].start - segs[i].end < 4)
+                return out[i + d];
+        }
+        return -1;
+    };
+    for (int i = 0; i < segs.size(); ++i)
+        if (out[i] < 0)
+            out[i] = neighbour(i);
+    // Одиночная «выскочившая» реплика с пограничной высотой — как у соседей, если они согласны
+    for (int i = 1; i + 1 < segs.size(); ++i)
+        if (out[i - 1] >= 0 && out[i - 1] == out[i + 1] && out[i] != out[i - 1] && pitch[i] > 140 && pitch[i] < 195)
+            out[i] = out[i - 1];
+    QJsonArray arr;
+    int men = 0, women = 0;
+    for (int &g : out) {
+        if (g < 0)
+            g = 0;
+        arr.append(g);
+        (g ? women : men) += 1;
+    }
+    writeJson(cache, QJsonDocument(arr));
+    c.log(QStringLiteral("голоса: мужских реплик %1, женских %2").arg(men).arg(women));
+    return out;
+}
+
+bool speak(const Ctx &c, const QStringList &lines, const QString &lang, const QString &outDir, const QVector<int> &genders)
 {
     QDir().mkpath(outDir);
-    const ModelFile voice = piperVoice(lang, lang == QLatin1String("kk") ? c.s.voiceKk : c.s.voiceRu);
-    QByteArray input;
-    int todo = 0;
-    for (int i = 0; i < lines.size(); ++i) {
-        const QString wav = QStringLiteral("%1/%2.wav").arg(outDir).arg(i, 5, 10, QLatin1Char('0'));
-        if (lines[i].trimmed().isEmpty() || QFileInfo(wav).size() > 100)
-            continue;
-        input += QJsonDocument(QJsonObject{{QStringLiteral("text"), lines[i]}, {QStringLiteral("output_file"), QDir::toNativeSeparators(wav)}})
-                     .toJson(QJsonDocument::Compact) +
-                 '\n';
-        ++todo;
-    }
-    if (!todo)
-        return true;
+    const QStringList voices = voicesFor(c.s, lang);   // [мужской, женский] или один
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
 #ifndef Q_OS_WIN
     env.insert(QStringLiteral("LD_LIBRARY_PATH"), QFileInfo(piper()).absolutePath() + QLatin1Char(':') + env.value(QStringLiteral("LD_LIBRARY_PATH")));
 #endif
-    int made = 0;
-    const QStringList args{QStringLiteral("--model"), voice.path, QStringLiteral("--json-input"), QStringLiteral("--length_scale"),
-                           QString::number(1.0 / qBound(0.5, c.s.speed, 2.0), 'f', 2), QStringLiteral("--sentence_silence"),
-                           QStringLiteral("0.1")};
-    return run(c, piper(), args, [&](const QString &l) {
-        if (l.contains(QLatin1String(".wav"))) {
-            ++made;
-            c.report(Speak, made * 100 / todo, T("%1 из %2 фраз").arg(made).arg(todo));
+    // Сколько всего озвучить (для общего хода по обоим голосам)
+    int todo = 0, made = 0;
+    for (int i = 0; i < lines.size(); ++i)
+        if (!lines[i].trimmed().isEmpty() && QFileInfo(QStringLiteral("%1/%2.wav").arg(outDir).arg(i, 5, 10, QLatin1Char('0'))).size() <= 100)
+            ++todo;
+    if (!todo)
+        return true;
+    for (int v = 0; v < voices.size(); ++v) {
+        const ModelFile voice = piperVoice(lang, voices[v]);
+        QByteArray input;
+        for (int i = 0; i < lines.size(); ++i) {
+            const int g = voices.size() > 1 ? genders.value(i, 0) : 0;
+            if (g != v)
+                continue;
+            const QString wav = QStringLiteral("%1/%2.wav").arg(outDir).arg(i, 5, 10, QLatin1Char('0'));
+            if (lines[i].trimmed().isEmpty() || QFileInfo(wav).size() > 100)
+                continue;
+            input += QJsonDocument(QJsonObject{{QStringLiteral("text"), lines[i]}, {QStringLiteral("output_file"), QDir::toNativeSeparators(wav)}})
+                         .toJson(QJsonDocument::Compact) +
+                     '\n';
         }
-    }, nullptr, input, env);
+        if (input.isEmpty())
+            continue;
+        const QStringList args{QStringLiteral("--model"), voice.path, QStringLiteral("--json-input"), QStringLiteral("--length_scale"),
+                               QString::number(1.0 / qBound(0.5, c.s.speed, 2.0), 'f', 2), QStringLiteral("--sentence_silence"),
+                               QStringLiteral("0.1")};
+        if (!run(c, piper(), args, [&](const QString &l) {
+                if (l.contains(QLatin1String(".wav"))) {
+                    ++made;
+                    c.report(Speak, made * 100 / todo, T("%1 из %2 фраз").arg(made).arg(todo));
+                }
+            }, nullptr, input, env))
+            return false;
+    }
+    return true;
 }
 
 // ------------------------------------------------------------------ сведение
@@ -978,6 +1128,14 @@ bool process(const QString &file, const Settings &s, const Hooks &hooks, QString
         return true;
     }
 
+    // Пол говорящих — по исходной речи (нужен, если голос «автоматически»)
+    bool autoVoice = false;
+    for (const QString &lang : langs)
+        autoVoice |= voicesFor(s, lang).size() > 1;
+    const QVector<int> genders = autoVoice ? detectGenders(c, speech, segs) : QVector<int>(segs.size(), 0);
+    if (c.cancelled())
+        return false;
+
     QList<QPair<QString, QString>> dubs;   // язык → готовый звук
     QString srtRu;
     for (const QString &lang : langs) {
@@ -993,7 +1151,7 @@ bool process(const QString &file, const Settings &s, const Hooks &hooks, QString
         // 4. Озвучка
         const QString tts = c.path(QStringLiteral("tts_%1").arg(lang));
         c.report(Speak, 0);
-        if (!speak(c, lines, lang, tts))
+        if (!speak(c, lines, lang, tts, genders))
             return c.cancelled() ? false : fail(T("озвучка не удалась — подробности в журнале"));
         // 5. Сведение
         const QString dub = c.path(QStringLiteral("dub_%1.m4a").arg(lang));

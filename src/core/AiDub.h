@@ -14,8 +14,10 @@ struct Settings {
     QStringList langs{QStringLiteral("ru")};          // ru, kk
     QString whisper = QStringLiteral("large-v3-turbo"); // small | large-v3-turbo
     QString llm = QStringLiteral("qwen2.5-3b");         // qwen2.5-3b | qwen2.5-7b
-    QString voiceRu = QStringLiteral("dmitri");         // dmitri, denis, ruslan (муж.), irina (жен.)
-    QString voiceKk = QStringLiteral("issai");
+    // «auto» — голос по полу говорящего (по высоте голоса в оригинале): мужчины — voiceRuMale, женщины — Ирина
+    QString voiceRu = QStringLiteral("auto");           // auto | dmitri | denis | ruslan | irina
+    QString voiceRuMale = QStringLiteral("dmitri");     // мужской голос для режима «auto»
+    QString voiceKk = QStringLiteral("auto");           // auto (Iseke / Raya) | issai | iseke | raya
     double speed = 1.0;      // темп голоса
     int duckDb = 13;         // насколько приглушать оригинал под переводом, дБ
     bool subtitles = true;   // SRT рядом с фильмом и дорожка субтитров «Русский (ИИ)»
