@@ -114,7 +114,7 @@ int main(int argc, char *argv[])
     for (const QString &a : app.arguments())
         if (a.startsWith(QLatin1String("--ai-dub-test="))) {
             AiDub::Settings s;
-            s.langs = {QStringLiteral("ru")};
+            s.langs = QStringList{QStringLiteral("ru")};
             s.whisper = QStringLiteral("small");
             s.useGpu = false;
             QString err;
