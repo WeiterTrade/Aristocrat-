@@ -3,6 +3,7 @@
 #include "core/Tools.h"
 #include "core/DvdCss.h"
 #include "core/DvdImage.h"
+#include "core/AiDub.h"
 #include <cstdio>
 #include "ui/MainWindow.h"
 
@@ -108,6 +109,37 @@ int main(int argc, char *argv[])
         Tools::hardwareH264Encoder();
         Tools::hardwareHevcEncoder();
     });
+
+    // Автопроверка ИИ-озвучки: --ai-dub-test=<файл.mkv> (модели — из AIDUB_WHISPER_MODEL/AIDUB_LLM_MODEL, остальное скачивается)
+    for (const QString &a : app.arguments())
+        if (a.startsWith(QLatin1String("--ai-dub-test="))) {
+            AiDub::Settings s;
+            s.langs = {QStringLiteral("ru")};
+            s.whisper = QStringLiteral("small");
+            s.useGpu = false;
+            QString err;
+            for (const AiDub::ModelFile &m : AiDub::missingModels(s)) {
+                fprintf(stderr, "aidub: download %s\n", qPrintable(m.url));
+                if (!AiDub::download(m, {}, &err)) {
+                    fprintf(stderr, "aidub: download failed %s\n", qPrintable(err));
+                    return 1;
+                }
+            }
+            AiDub::Hooks h;
+            int last = -1;
+            h.progress = [&last](int stage, int pct, const QString &text) {
+                if (stage != last || !text.isEmpty())
+                    fprintf(stderr, "aidub: stage %d %d%% %s\n", stage, pct, qPrintable(text));
+                last = stage;
+            };
+            QString note;
+            const bool ok = AiDub::process(a.mid(14), s, h, &note);
+            fprintf(stderr, "aidub: ok=%d note=%s\n", ok, qPrintable(note));
+            QFile log(AiDub::logFile(a.mid(14)));
+            if (log.open(QIODevice::ReadOnly))
+                fprintf(stderr, "aidub-log:\n%s\n", log.readAll().right(6000).constData());
+            return ok ? 0 : 1;
+        }
 
     // Автопроверка правки меню DVD: --dvd-menu-test=<образ>|<новый образ>|<картинка>
     for (const QString &a : app.arguments())

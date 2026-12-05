@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "AiDubWindow.h"
 #include "core/Autostart.h"
 #include <QCheckBox>
 #include <QSystemTrayIcon>
@@ -550,9 +551,22 @@ void MainWindow::setupTray()
     tip->start(5000);
     m_tray->show();
 
-    // Автозапуск нужен, пока есть незаконченный апскейл
-    connect(m_convert, &ConvertPage::resumeChanged, this, [](int pending) { Autostart::set(pending > 0 && Autostart::enabledByUser()); });
-    Autostart::set(ConvertPage::pendingResumeCount() > 0 && Autostart::enabledByUser());
+    // Автозапуск нужен, пока есть незаконченный апскейл или ИИ-озвучка
+    auto updateAutostart = [] {
+        const AiDubQueue *q = AiDubQueue::instance();
+        Autostart::set((ConvertPage::pendingResumeCount() > 0 || (q->running() && q->pending() > 0)) && Autostart::enabledByUser());
+    };
+    connect(m_convert, &ConvertPage::resumeChanged, this, updateAutostart);
+    connect(AiDubQueue::instance(), &AiDubQueue::changed, this, updateAutostart);
+    updateAutostart();
+    connect(AiDubQueue::instance(), &AiDubQueue::itemDone, this, [this](const QString &file, bool ok, const QString &text) {
+        notify(ok ? T("ИИ-озвучка готова") : T("ИИ-озвучка не удалась"), QFileInfo(file).completeBaseName() + QStringLiteral(" — ") + text);
+    });
+    // Озвучка шла при закрытии программы — продолжить
+    if (AiDubQueue::instance()->wasRunning()) {
+        AiDubQueue::instance()->start();
+        notify(T("ИИ-озвучка продолжается"), T("В очереди: %1").arg(AiDubQueue::instance()->pending()));
+    }
     connect(m_convert, &ConvertPage::taskDone, this, [this](const QString &name, const QString &, bool ai, bool ok) {
         if (ai && ok)
             notify(T("Апскейл завершён"), name);
@@ -580,7 +594,7 @@ void MainWindow::hideToTray()
 
 void MainWindow::startInBackground()
 {
-    const int n = m_convert->resumePending();
+    const int n = m_convert->resumePending() + (AiDubQueue::instance()->wasRunning() ? AiDubQueue::instance()->pending() : 0);
     if (n == 0) {   // доделывать нечего — убрать автозапуск и выйти
         Autostart::set(false);
         quitApp();

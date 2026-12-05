@@ -39,11 +39,33 @@ jobs:
           cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
           cmake --build build
 
+      - name: Модули ИИ-озвучки (whisper.cpp, llama.cpp, Piper)
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp whisper-src
+          if ($LASTEXITCODE -ne 0) { git clone --depth 1 https://github.com/ggml-org/whisper.cpp whisper-src }
+          cmake -S whisper-src -B whisper-build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON `
+                -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF
+          cmake --build whisper-build --target whisper-cli
+          New-Item -ItemType Directory -Force -Path ai\whisper, ai\llama | Out-Null
+          Copy-Item whisper-build\bin\*.exe, whisper-build\bin\*.dll ai\whisper\
+          Get-ChildItem ai\whisper | Format-Table Name, Length
+          $tag = "b12939"
+          try { $tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ci" }).tag_name } catch {}
+          Invoke-WebRequest -Uri "https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-bin-win-vulkan-x64.zip" -OutFile llama.zip
+          Expand-Archive llama.zip -DestinationPath llama-tmp
+          $srv = Get-ChildItem -Recurse -Path llama-tmp -Filter llama-server.exe | Select-Object -First 1
+          Copy-Item (Join-Path $srv.DirectoryName "*.dll"), $srv.FullName ai\llama\
+          Invoke-WebRequest -Uri "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip" -OutFile piper.zip
+          Expand-Archive piper.zip -DestinationPath ai
+          Get-ChildItem -Recurse ai -Include whisper-cli.exe, llama-server.exe, piper.exe | Format-Table FullName, Length
+
       - name: Сборка папки программы
         shell: pwsh
         run: |
           $out = "dist\Aristocrat Видеоконвертер"
           New-Item -ItemType Directory -Force -Path "$out\tools" | Out-Null
+          Copy-Item -Recurse ai "$out\tools\ai"
           Copy-Item build\AristocratVideoConverter.exe "$out\Aristocrat Видеоконвертер.exe"
           $qt = $env:QT_ROOT_DIR
           # Библиотеки Qt (включая WebEngine) и графика ANGLE
@@ -165,13 +187,36 @@ jobs:
       - name: Зависимости
         run: |
           sudo apt-get update
-          sudo apt-get install -y qtbase5-dev libqt5svg5-dev qtwebengine5-dev qt5-image-formats-plugins cmake g++ libfuse2 xz-utils unzip zip
+          sudo apt-get install -y qtbase5-dev libqt5svg5-dev qtwebengine5-dev qt5-image-formats-plugins cmake g++ libfuse2 xz-utils unzip zip libvulkan1 mesa-vulkan-drivers
 
       - name: Сборка
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
           cmake --build build --parallel
           DESTDIR=$PWD/AppDir cmake --install build
+
+      - name: Модули ИИ-озвучки (whisper.cpp, llama.cpp, Piper)
+        run: |
+          set -e
+          git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp whisper-src || git clone --depth 1 https://github.com/ggml-org/whisper.cpp whisper-src
+          cmake -S whisper-src -B whisper-build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON \
+                -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF \
+                -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN'
+          cmake --build whisper-build --target whisper-cli --parallel
+          A=AppDir/usr/bin/tools/ai
+          mkdir -p $A/whisper $A/llama
+          cp whisper-build/bin/whisper-cli $A/whisper/
+          find whisper-build -name "*.so*" -exec cp -P {} $A/whisper/ \;
+          ls -la $A/whisper
+          TAG=$(curl -s https://api.github.com/repos/ggml-org/llama.cpp/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)
+          [ -n "$TAG" ] || TAG=b12939
+          curl -fL --retry 3 -o llama.tar.gz "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/llama-$TAG-bin-ubuntu-vulkan-x64.tar.gz"
+          mkdir -p llama-tmp && tar -xf llama.tar.gz -C llama-tmp
+          SRV=$(find llama-tmp -name llama-server -type f | head -1)
+          cp -P "$(dirname "$SRV")"/* $A/llama/
+          curl -fL --retry 3 -o piper.tar.gz https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz
+          tar -xf piper.tar.gz -C $A
+          ls -la $A/llama | head; ls -la $A/piper | head
 
       - name: Модули (FFmpeg, Real-ESRGAN)
         run: |
@@ -215,6 +260,36 @@ jobs:
             -d AppDir/usr/share/applications/aristocrat-video-converter.desktop \
             -i AppDir/usr/share/icons/hicolor/256x256/apps/aristocrat-video-converter.png
           mv Aristocrat*.AppImage "Aristocrat Видеоконвертер-x86_64.AppImage"
+
+      - name: Проверка ИИ-озвучки (английская речь → «Русский (ИИ)», главы целы, без дублей)
+        run: |
+          set -x
+          T=AppDir/usr/bin/tools
+          # Английская речь голосом Piper (en_US)
+          curl -fsL -o en.onnx https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+          curl -fsL -o en.onnx.json https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+          printf 'Hello, my name is Anna. I am very happy to see you today.\nCome here and sit next to me, we have a lot to talk about.\nThis evening is going to be wonderful, I promise you.\n' > en.txt
+          LD_LIBRARY_PATH=$T/ai/piper $T/ai/piper/piper --model en.onnx --output_file en.wav --sentence_silence 2.5 < en.txt
+          $T/ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=25" -i en.wav -f lavfi -i "anullsrc=r=22050:cl=mono" \
+            -filter_complex "[1:a][2:a]concat=n=2:v=0:a=1,atrim=0:30[a]" -map 0:v -map "[a]" -t 30 -c:v libx264 -preset ultrafast -c:a aac \
+            -metadata:s:a:0 language=eng -metadata:s:a:0 title="English" dubsrc.mkv
+          printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=12000\ntitle=Сцена 1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=12000\nEND=30000\ntitle=Сцена 2\n' > ch.txt
+          $T/ffmpeg -v error -y -i dubsrc.mkv -i ch.txt -map 0 -map_chapters 1 -c copy "Тест фильм (2026).mkv"
+          curl -fsL -o tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+          curl -fsL -o qwen.gguf https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf
+          export AIDUB_WHISPER_MODEL=$PWD/tiny.bin AIDUB_LLM_MODEL=$PWD/qwen.gguf
+          V0=$($T/ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 "Тест фильм (2026).mkv")
+          xvfb-run -a "./Aristocrat Видеоконвертер-x86_64.AppImage" "--ai-dub-test=$PWD/Тест фильм (2026).mkv" 2>&1 | tail -80
+          $T/ffprobe -v error -show_entries stream=index,codec_type,codec_name:stream_tags=title,language -show_chapters -of compact "Тест фильм (2026).mkv"
+          N1=$($T/ffprobe -v error -select_streams a -show_entries stream_tags=title -of csv=p=0 "Тест фильм (2026).mkv" | grep -c "Русский (ИИ)")
+          CH=$($T/ffprobe -v error -show_chapters -of csv=p=0 "Тест фильм (2026).mkv" | grep -c chapter)
+          V1=$($T/ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 "Тест фильм (2026).mkv")
+          ls -la *.srt || true
+          # Повтор — дорожка не дублируется
+          xvfb-run -a "./Aristocrat Видеоконвертер-x86_64.AppImage" "--ai-dub-test=$PWD/Тест фильм (2026).mkv" 2>&1 | grep "aidub: ok"
+          N2=$($T/ffprobe -v error -select_streams a -show_entries stream_tags=title -of csv=p=0 "Тест фильм (2026).mkv" | grep -c "Русский (ИИ)")
+          echo "N1=$N1 N2=$N2 CH=$CH V0=$V0 V1=$V1"
+          [ "$N1" = 1 ] && [ "$N2" = 1 ] && [ "$CH" = 2 ] && [ "$V0" = "$V1" ] && echo AIDUB_OK || { echo "::error::ИИ-озвучка не прошла проверку"; exit 1; }
 
       - name: Проверка запуска (скриншот в журнал)
         env:

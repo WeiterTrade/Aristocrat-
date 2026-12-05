@@ -1,4 +1,5 @@
 #include "ToolboxPage.h"
+#include "AiDubWindow.h"
 #include "core/Theme.h"
 #include "core/I18n.h"
 #include "Widgets.h"
@@ -323,11 +324,25 @@ ToolboxPage::ToolboxPage(QWidget *parent)
     upRel->setEnabled(false);
 #endif
 
+    // ---- ИИ-озвучка ----
+    QVBoxLayout *b6 = nullptr;
+    auto *dub = card(this, "audio", T("ИИ-озвучка (перевод фильмов)"),
+                     T("Нейросеть переводит речь фильма и озвучивает её по-русски (и по-казахски). Перевод вшивается в тот же MKV "
+                       "отдельной дорожкой «Русский (ИИ)» поверх приглушённого оригинала — видео, главы и оригинальный звук не "
+                       "меняются. Работает без интернета."),
+                     b6);
+    auto *openDub = Ui::primaryButton(T("Открыть…"), dub);
+    b6->addSpacing(6);
+    b6->addWidget(openDub, 0, Qt::AlignLeft);
+    b6->addStretch();
+    connect(openDub, &QPushButton::clicked, this, [this] { AiDubWindow::open(this); });
+
     grid->addWidget(vhs, 0, 0);
     grid->addWidget(dvd, 0, 1);
     grid->addWidget(chap, 1, 0);
     grid->addWidget(rel, 1, 1);
-    grid->addWidget(mods, 2, 0, 1, 2);
+    grid->addWidget(dub, 2, 0);
+    grid->addWidget(mods, 2, 1);
     root->addLayout(grid);
     root->addStretch();
 }
