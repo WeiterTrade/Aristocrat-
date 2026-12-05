@@ -24,6 +24,7 @@
 #include <QTcpServer>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 #include <QtMath>
 #include <cmath>
 #include <algorithm>
@@ -180,7 +181,10 @@ bool download(const ModelFile &m, const std::function<bool(qint64, qint64)> &pro
 {
     QDir().mkpath(QFileInfo(m.path).absolutePath());
     const QString part = m.path + QStringLiteral(".part");
-    for (int attempt = 0; attempt < 6; ++attempt) {
+    QString lastError;
+    QUrl direct;   // адрес файла после перенаправления (CDN) — докачку просим прямо у него
+    // Обрыв — не беда: докачиваем с места обрыва. Сдаёмся только после 8 попыток подряд без единого нового байта.
+    for (int fails = 0; fails < 8;) {
         QFile f(part);
         if (!f.open(QIODevice::Append)) {
             if (error)
@@ -189,21 +193,33 @@ bool download(const ModelFile &m, const std::function<bool(qint64, qint64)> &pro
         }
         const qint64 have = f.size();
         QNetworkAccessManager net;
-        QNetworkRequest req{QUrl(m.url)};
+        QNetworkRequest req{have > 0 && direct.isValid() ? direct : QUrl(m.url)};
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         req.setRawHeader("User-Agent", "Aristocrat-Videoconverter");
         if (have > 0)
             req.setRawHeader("Range", "bytes=" + QByteArray::number(have) + "-");
-        req.setTransferTimeout(60000);
+        req.setTransferTimeout(30000);
         QNetworkReply *r = net.get(req);
         QEventLoop loop;
-        bool stop = false;
+        bool stop = false, started = false, bad = false;
         qint64 total = m.size;
+        const auto take = [&] {
+            const int code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (!started) {
+                started = true;
+                bad = code >= 300;
+                if (code == 200 && have > 0)
+                    f.resize(0);   // докачку сервер не дал — файл придёт целиком, пишем с нуля
+                const qint64 len = r->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+                if (len > 0)
+                    total = (code == 206 ? have : 0) + len;
+            }
+            const QByteArray data = r->readAll();
+            if (!bad)
+                f.write(data);
+        };
         QObject::connect(r, &QNetworkReply::readyRead, &loop, [&] {
-            f.write(r->readAll());
-            const qint64 len = r->header(QNetworkRequest::ContentLengthHeader).toLongLong();
-            if (len > 0)
-                total = have + len;
+            take();
             if (progress && !progress(f.size(), total)) {
                 stop = true;
                 r->abort();
@@ -211,22 +227,24 @@ bool download(const ModelFile &m, const std::function<bool(qint64, qint64)> &pro
         });
         QObject::connect(r, &QNetworkReply::finished, &loop, &QEventLoop::quit);
         loop.exec();
-        f.write(r->readAll());
+        take();
+        f.flush();
+        const qint64 now = f.size();
         f.close();
         const int code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const bool ok = r->error() == QNetworkReply::NoError;
-        if (code == 200 && have > 0) {   // сервер не умеет докачку — начать заново
-            QFile::remove(part);
-            r->deleteLater();
-            continue;
-        }
+        const bool ok = r->error() == QNetworkReply::NoError && !bad;
+        const QString why = r->errorString();
+        if (!bad && started)
+            direct = r->url();
+        else
+            direct = QUrl();   // ссылка CDN устарела — в следующий раз снова через основной адрес
         r->deleteLater();
         if (stop) {
             if (error)
                 *error = T("отменено");
             return false;
         }
-        if (ok) {
+        if (ok || code == 416) {   // 416 — всё уже скачано
             QFile::remove(m.path);
             if (!QFile::rename(part, m.path)) {
                 if (error)
@@ -235,14 +253,15 @@ bool download(const ModelFile &m, const std::function<bool(qint64, qint64)> &pro
             }
             return true;
         }
-        if (code == 416) {   // уже всё скачано
-            QFile::remove(m.path);
-            return QFile::rename(part, m.path);
-        }
-        if (error)
-            *error = r->errorString();
-        QThread::sleep(3);
+        lastError = QFileInfo(m.path).fileName() + QStringLiteral(": ") + (code > 0 ? QStringLiteral("HTTP %1 — %2").arg(code).arg(why) : why);
+        if (now > have)
+            fails = 0;   // что-то скачалось — продолжаем без счёта попыток
+        else
+            ++fails;
+        QThread::sleep(fails > 2 ? 5 : 1);
     }
+    if (error)
+        *error = lastError.isEmpty() ? T("сервер не отвечает") : lastError;
     return false;
 }
 

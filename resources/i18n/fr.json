@@ -1173,6 +1173,7 @@
  "связь прервалась — продолжу через %1 с (попытка %2)": "connexion perdue — reprise dans %1 s (essai %2)",
  "сервер долго не отвечает — повтор %1 из 2 через 10 с…": "le serveur tarde à répondre — nouvel essai %1 sur 2 dans 10 s…",
  "сервер не ответил за 2 минуты (возможно, занят сканированием библиотеки) — попробуйте позже": "le serveur n’a pas répondu en 2 minutes (il analyse peut-être la bibliothèque) — réessayez plus tard",
+ "сервер не отвечает": "le serveur ne répond pas",
  "собираю данные и создаю релиз…": "collecte des données et création de la sortie…",
  "ссылка": "lien",
  "стерео": "stéréo",
