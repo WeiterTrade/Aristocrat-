@@ -50,9 +50,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path ai\whisper, ai\llama | Out-Null
           Copy-Item whisper-build\bin\*.exe, whisper-build\bin\*.dll ai\whisper\
           Get-ChildItem ai\whisper | Format-Table Name, Length
-          $tag = "b12939"
-          try { $tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ci" }).tag_name } catch {}
-          Invoke-WebRequest -Uri "https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-bin-win-vulkan-x64.zip" -OutFile llama.zip
+          # Последний выпуск llama.cpp: архив под Windows с Vulkan (имя файла у них иногда меняется — ищем по шаблону)
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ci"; "Authorization" = "Bearer ${{ github.token }}" }
+          $asset = $rel.assets | Where-Object { $_.name -match "bin-win-vulkan-x64\.zip$" } | Select-Object -First 1
+          Write-Host "llama.cpp: $($rel.tag_name) $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile llama.zip
           Expand-Archive llama.zip -DestinationPath llama-tmp
           $srv = Get-ChildItem -Recurse -Path llama-tmp -Filter llama-server.exe | Select-Object -First 1
           Copy-Item (Join-Path $srv.DirectoryName "*.dll"), $srv.FullName ai\llama\
@@ -208,9 +210,10 @@ jobs:
           cp whisper-build/bin/whisper-cli $A/whisper/
           find whisper-build -name "*.so*" -exec cp -P {} $A/whisper/ \;
           ls -la $A/whisper
-          TAG=$(curl -s https://api.github.com/repos/ggml-org/llama.cpp/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)
-          [ -n "$TAG" ] || TAG=b12939
-          curl -fL --retry 3 -o llama.tar.gz "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/llama-$TAG-bin-ubuntu-vulkan-x64.tar.gz"
+          URL=$(curl -s -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
+                | grep -o '"browser_download_url": *"[^"]*ubuntu-vulkan-x64[^"]*"' | head -1 | cut -d'"' -f4)
+          echo "llama.cpp: $URL"
+          curl -fL --retry 3 -o llama.tar.gz "$URL"
           mkdir -p llama-tmp && tar -xf llama.tar.gz -C llama-tmp
           SRV=$(find llama-tmp -name llama-server -type f | head -1)
           cp -P "$(dirname "$SRV")"/* $A/llama/
