@@ -571,19 +571,21 @@ void AiDubWindow::downloadModels()
     QPointer<QProgressBar> pb(bar);
     Ui::runAsync(&d, [miss, total, stop, err, ok, st, pb] {
         qint64 before = 0;
-        for (int i = 0; i < miss.size(); ++i) {
-            const auto &m = miss[i];
-            const bool good = AiDub::download(m, [&](qint64 got, qint64) {
+        const int count = miss.size();
+        for (int i = 0; i < count; ++i) {
+            const AiDub::ModelFile m = miss[i];
+            const QString title = m.title;
+            std::function<bool(qint64, qint64)> onProgress = [&before, total, stop, st, pb, title, i, count](qint64 got, qint64) -> bool {
                 const qint64 all = before + got;
-                QMetaObject::invokeMethod(pb, [st, pb, all, total, m, i, n = miss.size()] {
+                QMetaObject::invokeMethod(pb, [st, pb, all, total, title, i, count] {
                     if (pb)
                         pb->setValue(int(qMin<qint64>(1000, all * 1000 / qMax<qint64>(1, total))));
                     if (st)
-                        st->setText(T("%1 (%2 из %3): %4 из ≈ %5").arg(m.title).arg(i + 1).arg(n).arg(formatSize(all)).arg(formatSize(total)));
+                        st->setText(T("%1 (%2 из %3): %4 из ≈ %5").arg(title).arg(i + 1).arg(count).arg(formatSize(all)).arg(formatSize(total)));
                 }, Qt::QueuedConnection);
                 return stop->loadRelaxed() == 0;
-            }, err.data());
-            if (!good) {
+            };
+            if (!AiDub::download(m, onProgress, err.data())) {
                 *ok = false;
                 return;
             }
