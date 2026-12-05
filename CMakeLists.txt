@@ -27,6 +27,7 @@ set(SOURCES
     src/core/DvdImage.cpp
     src/core/Autostart.cpp
     src/core/AiDub.cpp
+    src/core/WinPath.cpp
     src/core/Chapters.cpp
     src/core/Release.cpp
     src/core/Gender.cpp

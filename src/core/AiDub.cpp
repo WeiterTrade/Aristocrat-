@@ -1,6 +1,7 @@
 #include "AiDub.h"
 #include "I18n.h"
 #include "Tools.h"
+#include "WinPath.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -308,8 +309,15 @@ QString workDir(const QString &file)
 {
     const QFileInfo fi(file);
     const QByteArray key = (fi.absoluteFilePath() + QString::number(fi.size())).toUtf8();
-    const QString d = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/ai-dub/") +
-                      QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex().left(16));
+    // Рабочая папка должна открываться программами ИИ: если путь с кириллицей и коротких имён нет — латинская папка
+    QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/ai-dub");
+    QDir().mkpath(root);
+    if (!WinPath::isAscii(WinPath::forTool(root))) {
+        const QString a = WinPath::asciiRoot();
+        if (!a.isEmpty())
+            root = a + QStringLiteral("/ai-dub");
+    }
+    const QString d = root + QLatin1Char('/') + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex().left(16));
     QDir().mkpath(d);
     return d;
 }
@@ -496,10 +504,10 @@ bool recognize(const Ctx &c, const QString &wav, QList<Segment> &segs, QString &
     const QString out = c.path(QStringLiteral("asr.json"));
     if (!QFileInfo::exists(c.path(QStringLiteral("segments.json")))) {
         const QList<ModelFile> models = requiredModels(c.s);
-        QStringList args{QStringLiteral("-m"), models[0].path, QStringLiteral("-f"), wav, QStringLiteral("-l"), QStringLiteral("auto"),
-                         QStringLiteral("-ojf"), QStringLiteral("-of"), c.path(QStringLiteral("asr")), QStringLiteral("-t"),
+        QStringList args{QStringLiteral("-m"), WinPath::forTool(models[0].path), QStringLiteral("-f"), WinPath::forTool(wav), QStringLiteral("-l"), QStringLiteral("auto"),
+                         QStringLiteral("-ojf"), QStringLiteral("-of"), WinPath::forTool(c.path(QStringLiteral("asr"))), QStringLiteral("-t"),
                          QString::number(qMax(2, QThread::idealThreadCount() - 1)), QStringLiteral("-pp"), QStringLiteral("-mc"),
-                         QStringLiteral("0"), QStringLiteral("--vad"), QStringLiteral("-vm"), models[1].path};
+                         QStringLiteral("0"), QStringLiteral("--vad"), QStringLiteral("-vm"), WinPath::forTool(models[1].path)};
         static const QRegularExpression pr(QStringLiteral("progress\\s*=\\s*(\\d+)%"));
         if (!run(c, whisperCli(), args, [&c](const QString &l) {
                 const auto m = pr.match(l);
@@ -569,7 +577,7 @@ public:
         port = probePort.serverPort();
         probePort.close();
         const QList<ModelFile> models = requiredModels(c.s);
-        QStringList args{QStringLiteral("-m"), models[2].path, QStringLiteral("--host"), QStringLiteral("127.0.0.1"),
+        QStringList args{QStringLiteral("-m"), WinPath::forTool(models[2].path), QStringLiteral("--host"), QStringLiteral("127.0.0.1"),
                          QStringLiteral("--port"), QString::number(port), QStringLiteral("-c"), QStringLiteral("8192"),
                          QStringLiteral("-ngl"), c.s.useGpu ? QStringLiteral("99") : QStringLiteral("0"), QStringLiteral("-t"),
                          QString::number(qMax(2, QThread::idealThreadCount() - 1)), QStringLiteral("-np"), QStringLiteral("1")};
@@ -853,15 +861,20 @@ bool speak(const Ctx &c, const QStringList &lines, const QString &lang, const QS
             const QString wav = QStringLiteral("%1/%2.wav").arg(outDir).arg(i, 5, 10, QLatin1Char('0'));
             if (lines[i].trimmed().isEmpty() || QFileInfo(wav).size() > 100)
                 continue;
-            input += QJsonDocument(QJsonObject{{QStringLiteral("text"), lines[i]}, {QStringLiteral("output_file"), QDir::toNativeSeparators(wav)}})
+            input += QJsonDocument(QJsonObject{{QStringLiteral("text"), lines[i]}, {QStringLiteral("output_file"), WinPath::forTool(wav)}})
                          .toJson(QJsonDocument::Compact) +
                      '\n';
         }
         if (input.isEmpty())
             continue;
-        const QStringList args{QStringLiteral("--model"), voice.path, QStringLiteral("--json-input"), QStringLiteral("--length_scale"),
-                               QString::number(1.0 / qBound(0.5, c.s.speed, 2.0), 'f', 2), QStringLiteral("--sentence_silence"),
-                               QStringLiteral("0.1")};
+        // Модель и её .json — явно: короткое имя файла (8.3) не даст Piper найти .json рядом самому
+        QStringList args{QStringLiteral("--model"), WinPath::forTool(voice.path), QStringLiteral("--config"), WinPath::forTool(voice.path + QStringLiteral(".json")),
+                         QStringLiteral("--json-input"), QStringLiteral("--length_scale"),
+                         QString::number(1.0 / qBound(0.5, c.s.speed, 2.0), 'f', 2), QStringLiteral("--sentence_silence"),
+                         QStringLiteral("0.1")};
+        const QString espeak = QFileInfo(piper()).absolutePath() + QStringLiteral("/espeak-ng-data");
+        if (QFileInfo(espeak).isDir())
+            args << QStringLiteral("--espeak_data") << WinPath::forTool(espeak);
         if (!run(c, piper(), args, [&](const QString &l) {
                 if (l.contains(QLatin1String(".wav"))) {
                     ++made;
