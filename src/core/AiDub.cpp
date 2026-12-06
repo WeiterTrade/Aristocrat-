@@ -491,8 +491,10 @@ bool junk(const QString &t, double prob, double seconds)
         return true;   // «Ah», «Mmm» и т. п. обычно 2+ буквы; знаки и цифры — не речь
     if (prob < 0.35)
         return true;
-    if (seconds > 0 && s.size() / seconds > 35)
-        return true;   // слишком много текста для такого отрезка — выдумано
+    // Слишком много текста для такого отрезка — выдумано. Но Whisper часто сжимает метки времени живой фразы
+    // до секунды, поэтому уверенно распознанное не трогаем
+    if (seconds > 0 && s.size() / seconds > (prob >= 0.6 ? 80 : 35))
+        return true;
     // Стоны и междометия не переводим
     static const QRegularExpression moans(QStringLiteral("^(\\W*(a+h+|o+h+|m+|mm+h*|u+h+|h+m+|ha+|yeah+|oh yeah|ah yes|ugh|wow|o+|a+)\\W*)+$"),
                                           QRegularExpression::CaseInsensitiveOption);
@@ -836,6 +838,30 @@ QVector<int> detectGenders(const Ctx &c, const QString &speechWav, const QList<S
     return out;
 }
 
+// Настройки голоса для Piper 2023 года: в новых .json голосов есть фонемы из нескольких символов («aɪ»),
+// старый Piper на них падает. Такие записи ему не нужны (он делит фонемы по символам) — убираем в копии.
+QString piperConfig(const Ctx &c, const QString &json)
+{
+    QFile f(json);
+    if (!f.open(QIODevice::ReadOnly))
+        return json;
+    QJsonObject cfg = QJsonDocument::fromJson(f.readAll()).object();
+    QJsonObject map = cfg.value(QStringLiteral("phoneme_id_map")).toObject();
+    int removed = 0;
+    for (const QString &key : map.keys())
+        if (key.toUcs4().size() != 1) {
+            map.remove(key);
+            ++removed;
+        }
+    if (!removed)
+        return json;
+    cfg.insert(QStringLiteral("phoneme_id_map"), map);
+    const QString fixed = c.path(QStringLiteral("piper_") + QFileInfo(json).fileName());
+    writeJson(fixed, QJsonDocument(cfg));
+    c.log(QStringLiteral("голос %1: убрано составных фонем %2").arg(QFileInfo(json).fileName()).arg(removed));
+    return fixed;
+}
+
 bool speak(const Ctx &c, const QStringList &lines, const QString &lang, const QString &outDir, const QVector<int> &genders)
 {
     QDir().mkpath(outDir);
@@ -854,6 +880,7 @@ bool speak(const Ctx &c, const QStringList &lines, const QString &lang, const QS
     for (int v = 0; v < voices.size(); ++v) {
         const ModelFile voice = piperVoice(lang, voices[v]);
         QByteArray input;
+        QList<QByteArray> each;   // по строке на фразу — на случай, если Piper споткнётся на одной из них
         for (int i = 0; i < lines.size(); ++i) {
             const int g = voices.size() > 1 ? genders.value(i, 0) : 0;
             if (g != v)
@@ -861,27 +888,55 @@ bool speak(const Ctx &c, const QStringList &lines, const QString &lang, const QS
             const QString wav = QStringLiteral("%1/%2.wav").arg(outDir).arg(i, 5, 10, QLatin1Char('0'));
             if (lines[i].trimmed().isEmpty() || QFileInfo(wav).size() > 100)
                 continue;
-            input += QJsonDocument(QJsonObject{{QStringLiteral("text"), lines[i]}, {QStringLiteral("output_file"), WinPath::forTool(wav)}})
-                         .toJson(QJsonDocument::Compact) +
-                     '\n';
+            const QByteArray line =
+                QJsonDocument(QJsonObject{{QStringLiteral("text"), lines[i]}, {QStringLiteral("output_file"), WinPath::forTool(wav)}})
+                    .toJson(QJsonDocument::Compact) +
+                '\n';
+            input += line;
+            each << line;
         }
         if (input.isEmpty())
             continue;
         // Модель и её .json — явно: короткое имя файла (8.3) не даст Piper найти .json рядом самому
-        QStringList args{QStringLiteral("--model"), WinPath::forTool(voice.path), QStringLiteral("--config"), WinPath::forTool(voice.path + QStringLiteral(".json")),
+        QStringList args{QStringLiteral("--model"), WinPath::forTool(voice.path), QStringLiteral("--config"), WinPath::forTool(piperConfig(c, voice.path + QStringLiteral(".json"))),
                          QStringLiteral("--json-input"), QStringLiteral("--length_scale"),
                          QString::number(1.0 / qBound(0.5, c.s.speed, 2.0), 'f', 2), QStringLiteral("--sentence_silence"),
                          QStringLiteral("0.1")};
         const QString espeak = QFileInfo(piper()).absolutePath() + QStringLiteral("/espeak-ng-data");
         if (QFileInfo(espeak).isDir())
             args << QStringLiteral("--espeak_data") << WinPath::forTool(espeak);
-        if (!run(c, piper(), args, [&](const QString &l) {
-                if (l.contains(QLatin1String(".wav"))) {
-                    ++made;
-                    c.report(Speak, made * 100 / todo, T("%1 из %2 фраз").arg(made).arg(todo));
-                }
-            }, nullptr, input, env))
+        const auto onLine = [&](const QString &l) {
+            if (l.contains(QLatin1String(".wav"))) {
+                ++made;
+                c.report(Speak, qMin(100, made * 100 / todo), T("%1 из %2 фраз").arg(made).arg(todo));
+            }
+        };
+        if (run(c, piper(), args, onLine, nullptr, input, env))
+            continue;
+        if (c.cancelled())
             return false;
+        // Пачка оборвалась — озвучиваем оставшиеся фразы по одной, неозвучиваемые пропускаем
+        c.log(QStringLiteral("Piper оборвался — озвучка по одной фразе"));
+        int good = 0, skipped = 0;
+        for (const QByteArray &line : each) {
+            const QString wav = QJsonDocument::fromJson(line).object().value(QStringLiteral("output_file")).toString();
+            if (QFileInfo(wav).size() > 100) {
+                ++good;
+                continue;
+            }
+            if (run(c, piper(), args, onLine, nullptr, line, env))
+                ++good;
+            else if (c.cancelled())
+                return false;
+            else {
+                ++skipped;
+                c.log(QStringLiteral("пропущена фраза: ") + QString::fromUtf8(line).trimmed());
+            }
+        }
+        if (!good)
+            return false;
+        if (skipped)
+            c.log(QStringLiteral("не озвучено фраз: %1").arg(skipped));
     }
     return true;
 }
