@@ -27,6 +27,10 @@
 #include <QListWidget>
 #include <QRadioButton>
 #include <QCheckBox>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QProgressDialog>
+#include <QDialog>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -337,14 +341,172 @@ ToolboxPage::ToolboxPage(QWidget *parent)
     b6->addStretch();
     connect(openDub, &QPushButton::clicked, this, [this] { AiDubWindow::open(this); });
 
+    QVBoxLayout *b7 = nullptr;
+    auto *addaud = card(this, "audio", T("Добавить звуковые дорожки"),
+                        T("Вшивает в видео дополнительные звуковые дорожки из любых аудиофайлов (MP3, FLAC, WAV, M4A, AC3, OGG и др.). "
+                          "Дорожки конвертируются в AAC (для стриминга), каждой можно задать название и язык. Видео не перекодируется — "
+                          "опорные кадры и главы сохраняются. Результат — MKV."),
+                        b7);
+    auto *openAdd = Ui::primaryButton(T("Открыть…"), addaud);
+    b7->addSpacing(6);
+    b7->addWidget(openAdd, 0, Qt::AlignLeft);
+    b7->addStretch();
+    connect(openAdd, &QPushButton::clicked, this, [this] { openAddAudio(); });
+
     grid->addWidget(vhs, 0, 0);
     grid->addWidget(dvd, 0, 1);
     grid->addWidget(chap, 1, 0);
     grid->addWidget(rel, 1, 1);
     grid->addWidget(dub, 2, 0);
     grid->addWidget(mods, 2, 1);
+    grid->addWidget(addaud, 3, 0);
     root->addLayout(grid);
     root->addStretch();
+}
+
+void ToolboxPage::openAddAudio()
+{
+    if (Tools::ffmpeg().isEmpty()) {
+        Ui::message(this, T("Добавить звуковые дорожки"), T("Не найден FFmpeg в папке tools рядом с программой."));
+        return;
+    }
+    QDialog d(window());
+    d.setWindowTitle(T("Добавить звуковые дорожки"));
+    auto *lay = new QVBoxLayout(&d);
+
+    auto *vrow = new QHBoxLayout;
+    auto *vlab = new QLabel(T("Видео не выбрано"), &d);
+    vlab->setWordWrap(true);
+    auto *vbtn = new QPushButton(T("Выбрать видео…"), &d);
+    vrow->addWidget(vlab, 1);
+    vrow->addWidget(vbtn);
+    lay->addLayout(vrow);
+
+    auto video = QSharedPointer<QString>::create();
+    connect(vbtn, &QPushButton::clicked, &d, [&d, vlab, video] {
+        const QString f = QFileDialog::getOpenFileName(&d, T("Видео"), Settings::lastOpenDir(),
+                                                       T("Видео (*.mkv *.mp4 *.avi *.mov *.m4v *.ts *.webm);;Все файлы (*.*)"));
+        if (!f.isEmpty()) {
+            *video = f;
+            vlab->setText(QFileInfo(f).fileName());
+            Settings::setLastOpenDir(QFileInfo(f).absolutePath());
+        }
+    });
+
+    auto *tbl = new QTableWidget(0, 3, &d);
+    tbl->setHorizontalHeaderLabels({T("Файл"), T("Название дорожки"), T("Язык (код, напр. rus)")});
+    tbl->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    tbl->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    tbl->verticalHeader()->setVisible(false);
+    lay->addWidget(new QLabel(T("Добавляемые звуковые дорожки (конвертируются в AAC):"), &d));
+    lay->addWidget(tbl, 1);
+
+    auto *arow = new QHBoxLayout;
+    auto *addBtn = new QPushButton(T("Добавить аудио…"), &d);
+    auto *delBtn = new QPushButton(T("Удалить выбранное"), &d);
+    arow->addWidget(addBtn);
+    arow->addWidget(delBtn);
+    arow->addStretch();
+    lay->addLayout(arow);
+    connect(addBtn, &QPushButton::clicked, &d, [&d, tbl] {
+        const QStringList fs = QFileDialog::getOpenFileNames(&d, T("Звуковые файлы"), Settings::lastOpenDir(),
+            T("Аудио (*.mp3 *.aac *.m4a *.flac *.wav *.ogg *.opus *.ac3 *.dts *.wma *.mka *.aiff *.alac);;Все файлы (*.*)"));
+        for (const QString &f : fs) {
+            const int r = tbl->rowCount();
+            tbl->insertRow(r);
+            auto *fi = new QTableWidgetItem(QFileInfo(f).fileName());
+            fi->setFlags(fi->flags() & ~Qt::ItemIsEditable);
+            fi->setData(Qt::UserRole, f);
+            tbl->setItem(r, 0, fi);
+            tbl->setItem(r, 1, new QTableWidgetItem(QFileInfo(f).completeBaseName()));
+            tbl->setItem(r, 2, new QTableWidgetItem(QString()));
+        }
+        if (!fs.isEmpty())
+            Settings::setLastOpenDir(QFileInfo(fs.first()).absolutePath());
+    });
+    connect(delBtn, &QPushButton::clicked, &d, [tbl] {
+        const int r = tbl->currentRow();
+        if (r >= 0)
+            tbl->removeRow(r);
+    });
+
+    auto *brow = new QHBoxLayout;
+    auto *cancel = new QPushButton(T("Отмена"), &d);
+    auto *go = Ui::primaryButton(T("Добавить и сохранить…"), &d);
+    brow->addStretch();
+    brow->addWidget(cancel);
+    brow->addWidget(go);
+    lay->addLayout(brow);
+    connect(cancel, &QPushButton::clicked, &d, &QDialog::reject);
+
+    connect(go, &QPushButton::clicked, &d, [&d, tbl, video] {
+        if (video->isEmpty()) {
+            Ui::message(&d, T("Добавить звуковые дорожки"), T("Сначала выберите видео."));
+            return;
+        }
+        if (tbl->rowCount() == 0) {
+            Ui::message(&d, T("Добавить звуковые дорожки"), T("Добавьте хотя бы один звуковой файл."));
+            return;
+        }
+        const QString base = QFileInfo(*video).completeBaseName();
+        const QString out = QFileDialog::getSaveFileName(&d, T("Сохранить как"),
+            QFileInfo(*video).absolutePath() + "/" + base + T(" +дорожки.mkv"), T("MKV (*.mkv)"));
+        if (out.isEmpty())
+            return;
+
+        // Сколько звуковых дорожек уже есть в видео (новые пойдут после них)
+        const int have = MediaInfo::probe(*video).audioTracks.size();
+        const int k = tbl->rowCount();
+
+        QStringList args;
+        args << "-y" << "-hide_banner" << "-loglevel" << "error" << "-i" << *video;
+        for (int r = 0; r < k; ++r)
+            args << "-i" << tbl->item(r, 0)->data(Qt::UserRole).toString();
+        // сохраняем всё из видео: картинку, имеющийся звук, субтитры, вложения (шрифты)
+        args << "-map" << "0:v?" << "-map" << "0:a?" << "-map" << "0:s?" << "-map" << "0:t?";
+        for (int r = 0; r < k; ++r)
+            args << "-map" << QStringLiteral("%1:a:0?").arg(r + 1);
+        args << "-c" << "copy";   // видео/субтитры/старый звук без перекодирования — опорные кадры сохраняются
+        for (int r = 0; r < k; ++r) {
+            const int ai = have + r;   // индекс среди звуковых дорожек на выходе
+            args << QStringLiteral("-c:a:%1").arg(ai) << "aac" << QStringLiteral("-b:a:%1").arg(ai) << "192k";
+            const QString title = tbl->item(r, 1) ? tbl->item(r, 1)->text().trimmed() : QString();
+            const QString lang = tbl->item(r, 2) ? tbl->item(r, 2)->text().trimmed() : QString();
+            if (!title.isEmpty())
+                args << QStringLiteral("-metadata:s:a:%1").arg(ai) << ("title=" + title);
+            if (!lang.isEmpty())
+                args << QStringLiteral("-metadata:s:a:%1").arg(ai) << ("language=" + lang);
+        }
+        args << out;
+
+        QProcess p;
+        QProgressDialog prog(T("Добавление звуковых дорожек…"), T("Отмена"), 0, 0, &d);
+        prog.setWindowModality(Qt::WindowModal);
+        prog.setMinimumDuration(0);
+        QObject::connect(&p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &prog, [&prog] { prog.done(0); });
+        QObject::connect(&prog, &QProgressDialog::canceled, &p, [&p] { p.kill(); });
+        p.start(Tools::ffmpeg(), args);
+        if (!p.waitForStarted(5000)) {
+            Ui::message(&d, T("Добавить звуковые дорожки"), T("Не удалось запустить FFmpeg."));
+            return;
+        }
+        prog.exec();
+        p.waitForFinished(3000);
+        const bool ok = p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0 && QFileInfo::exists(out);
+        if (ok) {
+            Ui::message(&d, T("Готово"), T("Звуковые дорожки добавлены:<br>") + out);
+            d.accept();
+        } else {
+            QString err = QString::fromUtf8(p.readAllStandardError()).trimmed();
+            const int nl = err.lastIndexOf('\n');
+            if (nl >= 0)
+                err = err.mid(nl + 1);
+            Ui::message(&d, T("Ошибка"), T("Не удалось добавить дорожки.<br>") + err);
+        }
+    });
+
+    d.resize(660, 480);
+    d.exec();
 }
 
 void ToolboxPage::openRelease(const QString &url, const QString &video, const QString &scenesUrl, int tab)

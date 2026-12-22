@@ -19,6 +19,7 @@ signals:
     void releaseDownload(const QString &pageUrl);
 
 public:
+    void openAddAudio();   // добавить к видео звуковые дорожки из аудиофайлов (в AAC), видео копируется
     void openDvd(const QString &path);
     void openDisc(const QString &device, const QString &videoTs);   // диск в приводе: фильмы по IFO, чтение через libdvdcss
     void openRelease(const QString &url = QString(), const QString &video = QString(), const QString &scenesUrl = QString(),
