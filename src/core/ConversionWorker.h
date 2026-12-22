@@ -68,4 +68,5 @@ private:
     int m_seg = 0;
     int m_segCount = 0;
     int m_segFrames = 0;
+    int m_aiTile = 0; // размер плитки Real-ESRGAN: 0 — авто; уменьшается при нехватке видеопамяти
 };

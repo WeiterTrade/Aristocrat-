@@ -179,6 +179,34 @@ void ConversionWorker::onFinished(int code, QProcess::ExitStatus status)
         return;
     }
 
+    // Нехватка видеопамяти на нейросетевом апскейле (частая беда встроенной графики,
+    // особенно AMD): режем кадр на более мелкие плитки и повторяем ту же часть.
+    if (!ok && m_phase == Phase::AIUpscale) {
+        const QString low = m_stderr.toLower();
+        const bool oom = low.contains("vkallocatememory") || low.contains("out of device memory")
+                         || low.contains("out of memory") || low.contains("failed -2")
+                         || low.contains("vk_error_out_of_device_memory");
+        if (oom) {
+            int next = 0;
+            if (m_aiTile == 0) next = 128;
+            else if (m_aiTile > 96) next = 96;
+            else if (m_aiTile > 64) next = 64;
+            else if (m_aiTile > 48) next = 48;
+            else if (m_aiTile > 32) next = 32;
+            if (next >= 32 && next != m_aiTile) {
+                m_aiTile = next;
+                m_current->message = T("Мало видеопамяти — уменьшаю плитку до %1 и повторяю…").arg(m_aiTile);
+                emit taskChanged(m_current->id);
+                aiStartUpscale();
+                return;
+            }
+            finishCurrent(ConversionTask::Failed,
+                          T("Видеокарте не хватает памяти даже на минимальной плитке. "
+                            "Поднимите объём видеопамяти встроенной графики в BIOS или выберите быстрый апскейл."));
+            return;
+        }
+    }
+
     if (!ok) {
         QString err = m_stderr.trimmed();
         if (code == -1)
@@ -287,6 +315,7 @@ void ConversionWorker::startAI()
     const double dur = m_current->effectiveDuration();
     m_segCount = qMax(1, int(qCeil(dur / segmentLength())));
     m_seg = 0;
+    m_aiTile = 0; // начинаем с авто; при нехватке видеопамяти уменьшим
     aiNextSegment();
 }
 
@@ -330,7 +359,7 @@ void ConversionWorker::aiStartUpscale()
     m_current->message = T("Апскейл: часть %1 из %2 — нейросеть").arg(m_seg + 1).arg(m_segCount);
     emit taskChanged(m_current->id);
     m_tick.start();
-    run(Tools::realesrgan(), FfmpegCommand::aiUpscale(*m_current, in, out), Phase::AIUpscale);
+    run(Tools::realesrgan(), FfmpegCommand::aiUpscale(*m_current, in, out, m_aiTile), Phase::AIUpscale);
 }
 
 void ConversionWorker::onUpscaleTick()

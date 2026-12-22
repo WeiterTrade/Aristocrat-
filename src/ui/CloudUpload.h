@@ -31,6 +31,9 @@ private:
     };
     const Provider &current() const;
     bool isLocal() const { return current().type.isEmpty(); }
+    bool isHran() const { return current().id == QStringLiteral("hranilishche"); }
+    QString hranRoot() const;   // папка диска «Хранилище» (автоопределение или сохранённая)
+    QString ensureHranRoot();   // то же, но при отсутствии спрашивает папку у пользователя
     void openWeb();
     QString remote() const { return QStringLiteral("aristo-") + current().id; }
     QString remotePath(const QString &path) const;

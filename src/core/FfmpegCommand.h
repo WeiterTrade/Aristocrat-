@@ -28,7 +28,7 @@ QStringList singlePass(const ConversionTask &t, const QString &outPath, bool hwA
 double preUpscaleFps(const ConversionTask &t);
 int aiScaleFactor(const ConversionTask &t);
 QStringList aiExtractFrames(const ConversionTask &t, double start, int frames, const QString &pattern, const QString &tempDir);
-QStringList aiUpscale(const ConversionTask &t, const QString &inDir, const QString &outDir);
+QStringList aiUpscale(const ConversionTask &t, const QString &inDir, const QString &outDir, int tile = 0);
 QStringList aiEncodeSegment(const ConversionTask &t, const QString &framesPattern, const QString &outSeg, bool hwAccel);
 QStringList aiFinalMux(const ConversionTask &t, const QString &concatList, const QString &outPath, bool hwAccel, const QString &tempDir);
 

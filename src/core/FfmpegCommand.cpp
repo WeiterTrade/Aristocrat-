@@ -371,11 +371,17 @@ QStringList aiExtractFrames(const ConversionTask &t, double start, int frames, c
     return a;
 }
 
-QStringList aiUpscale(const ConversionTask &t, const QString &inDir, const QString &outDir)
+QStringList aiUpscale(const ConversionTask &t, const QString &inDir, const QString &outDir, int tile)
 {
     QStringList a;
     a << "-i" << inDir << "-o" << outDir << "-n" << t.upscale.aiModel()
       << "-s" << QString::number(aiScaleFactor(t)) << "-f" << "jpg";
+    // Размер плитки: 0 — авто (быстро на мощных видеокартах). При нехватке
+    // видеопамяти (частая беда встроенной графики AMD) обработчик повторяет
+    // с меньшей плиткой — кадр режется на кусочки, каждое выделение памяти
+    // маленькое и влезает в любую видеокарту.
+    if (tile >= 32)
+        a << "-t" << QString::number(tile);
     const QString models = Tools::realesrganModelsDir();
     if (!models.isEmpty() && QDir(models).exists())
         a << "-m" << models;

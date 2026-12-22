@@ -28,6 +28,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -92,6 +93,7 @@ CloudUploadPage::CloudUploadPage(QWidget *parent)
         {QStringLiteral("yandex"), QStringLiteral("yandex"), T("Яндекс Диск")},
         {QStringLiteral("mailru"), QStringLiteral("mailru"), T("Облако Mail.ru")},
         {QStringLiteral("onedrive"), QStringLiteral("onedrive"), QStringLiteral("OneDrive")},
+        {QStringLiteral("hranilishche"), QString(), T("Хранилище")},
         {QStringLiteral("local"), QString(), T("Папка на компьютере (в том числе сетевой или облачный диск)")},
     };
 
@@ -303,6 +305,37 @@ void CloudUploadPage::setBusy(bool busy, const QString &text)
         m_state->setText(text);
 }
 
+QString CloudUploadPage::hranRoot() const
+{
+    const QString saved = QSettings().value(QStringLiteral("upload/hranRoot")).toString();
+    if (!saved.isEmpty() && QDir(saved).exists())
+        return saved;
+#ifdef Q_OS_WIN
+    for (const QStorageInfo &s : QStorageInfo::mountedVolumes()) {
+        const QString n = s.displayName() + QLatin1Char(' ') + QString::fromUtf8(s.name());
+        if (n.contains(QStringLiteral("\u0425\u0440\u0430\u043d\u0438\u043b\u0438\u0449\u0435")) || n.contains(QStringLiteral("Aristocrat Storage")))
+            return s.rootPath();
+    }
+#else
+    const QString home = QDir::homePath() + QStringLiteral("/\u0425\u0440\u0430\u043d\u0438\u043b\u0438\u0449\u0435");
+    if (QDir(home).exists())
+        return home;
+#endif
+    return QString();
+}
+
+QString CloudUploadPage::ensureHranRoot()
+{
+    const QString root = hranRoot();
+    if (!root.isEmpty())
+        return root;
+    const QString dir = QFileDialog::getExistingDirectory(this,
+        T("\u0423\u043a\u0430\u0436\u0438\u0442\u0435 \u0434\u0438\u0441\u043a \u0438\u043b\u0438 \u043f\u0430\u043f\u043a\u0443 \u00ab\u0425\u0440\u0430\u043d\u0438\u043b\u0438\u0449\u0435\u00bb"), QDir::homePath());
+    if (!dir.isEmpty())
+        QSettings().setValue(QStringLiteral("upload/hranRoot"), dir);
+    return dir;
+}
+
 void CloudUploadPage::providerChanged()
 {
     const bool local = isLocal();
@@ -325,10 +358,19 @@ void CloudUploadPage::providerChanged()
         updateDest();
         return;
     }
-    if (local)
+    if (isHran()) {
+        m_cwd = ensureHranRoot();
+        if (m_cwd.isEmpty()) {
+            m_path->setText(current().name);
+            m_state->setText(T("\u0423\u043a\u0430\u0436\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u0434\u0438\u0441\u043a\u0430 \u00ab\u0425\u0440\u0430\u043d\u0438\u043b\u0438\u0449\u0435\u00bb, \u0437\u0430\u0442\u0435\u043c \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u0434\u043b\u044f \u0440\u0435\u043b\u0438\u0437\u0430."));
+            updateDest();
+            return;
+        }
+    } else if (local) {
         m_cwd = QSettings().value(QStringLiteral("upload/localDir")).toString();
-    else
+    } else {
         m_cwd = QSettings().value(QStringLiteral("upload/dir-") + current().id).toString();
+    }
     listFolders();
 }
 
@@ -392,6 +434,11 @@ void CloudUploadPage::listFolders()
     };
 
     if (isLocal()) {
+        if (isHran() && m_cwd.isEmpty()) {
+            m_state->setText(T("\u0423\u043a\u0430\u0436\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u0434\u0438\u0441\u043a\u0430 \u00ab\u0425\u0440\u0430\u043d\u0438\u043b\u0438\u0449\u0435\u00bb."));
+            updateDest();
+            return;
+        }
         if (m_cwd.isEmpty()) {
             // Диски, в том числе сетевые и облачные (Q-Disk, Яндекс Диск и др. как локальная папка)
             for (const QFileInfo &d : QDir::drives())
@@ -442,13 +489,20 @@ void CloudUploadPage::listFolders()
 void CloudUploadPage::enter(const QString &path)
 {
     m_cwd = path;
-    QSettings().setValue(isLocal() ? QStringLiteral("upload/localDir") : QStringLiteral("upload/dir-") + current().id, m_cwd);
+    QSettings().setValue(isHran() ? QStringLiteral("upload/hranCwd") : isLocal() ? QStringLiteral("upload/localDir") : QStringLiteral("upload/dir-") + current().id, m_cwd);
     listFolders();
 }
 
 void CloudUploadPage::goUp()
 {
-    if (isLocal()) {
+    if (isHran()) {
+        const QString root = hranRoot();
+        QDir d(m_cwd);
+        if (m_cwd == root || !d.cdUp() || !(d.absolutePath() + QLatin1Char('/')).startsWith(root))
+            enter(root);
+        else
+            enter(d.absolutePath());
+    } else if (isLocal()) {
         QDir d(m_cwd);
         enter(d.cdUp() && d.absolutePath() != m_cwd ? d.absolutePath() : QString());
     } else {
