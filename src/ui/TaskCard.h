@@ -5,6 +5,7 @@
 
 class QLabel;
 class QComboBox;
+class QCheckBox;
 class QPushButton;
 class QProgressBar;
 class QToolButton;
@@ -51,7 +52,9 @@ private:
     QToolButton *m_formatBtn;
     QComboBox *m_subs;
     QComboBox *m_audio;
-    QComboBox *m_upscale;
+    QComboBox *m_res;     // качество: Без / 720p / 1080p / 4K
+    QComboBox *m_model;   // модель: быстро / нейросеть / нейросеть для кино
+    QCheckBox *m_vhs;     // восстановление VHS
     QStackedWidget *m_actionStack;
     QPushButton *m_convert;
     QProgressBar *m_progress;

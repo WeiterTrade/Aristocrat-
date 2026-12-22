@@ -66,6 +66,8 @@ static QStringList preFilters(const ConversionTask &t)
         f << QStringLiteral("hqdn3d=3:2:4:3");
     else if (t.upscale.mode == UpscaleOptions::Fast720)
         f << QStringLiteral("hqdn3d=1.5:1.5:4:4");   // лёгкое шумоподавление перед увеличением
+    if (t.upscale.vhsRestore)
+        f << QStringLiteral("deband=1thr=0.02:2thr=0.02:3thr=0.02:4thr=0.02"); // убрать цветовой бандинг/полосы у оцифровок
     if (e.rotate == 90) f << QStringLiteral("transpose=1");
     else if (e.rotate == 270) f << QStringLiteral("transpose=2");
     else if (e.rotate == 180) f << QStringLiteral("hflip") << QStringLiteral("vflip");
@@ -107,6 +109,8 @@ static QStringList scaleFilters(const ConversionTask &t)
               << QStringLiteral("pad=%1:%2:(ow-iw)/2:(oh-ih)/2:black").arg(W).arg(H);
         }
         f << QStringLiteral("setsar=1");
+        if (t.upscale.mode != UpscaleOptions::None)
+            f << QStringLiteral("unsharp=3:3:0.5:3:3:0.0"); // лёгкая резкость после увеличения
     }
     if (!t.preset.isAudioOnly() && t.preset.fps > 0)
         f << QStringLiteral("fps=%1").arg(t.preset.fps);
@@ -240,6 +244,13 @@ QStringList videoCodecArgs(const ConversionTask &t, bool hwAccel)
         a << "-c:v" << vc;
         if (br > 0) a << "-b:v" << QStringLiteral("%1k").arg(br);
     }
+
+    // Опорный кадр каждые 2 секунды — чтобы медиасервер мог быстро нарезать и
+    // перематывать поток. Без этого записи с редкими ключевыми кадрами (особенно
+    // старые/ВХС) подвисают при воспроизведении через сервер.
+    if (vc == QLatin1String("libx264") || vc == QLatin1String("libx265")
+        || hw.startsWith("h264") || hw.startsWith("hevc"))
+        a << "-force_key_frames" << "expr:gte(t,n_forced*2)";
 
     if ((vc == QLatin1String("libx265") || hw.startsWith("hevc"))
         && (ext == QLatin1String("mp4") || ext == QLatin1String("mov") || ext == QLatin1String("m4v")))

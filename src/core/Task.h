@@ -55,6 +55,11 @@ struct UpscaleOptions {
     int targetHeight() const { return is4K() ? 2160 : mode == Fast720 ? 720 : (mode == None ? 0 : 1080); }
     int targetWidth() const { return is4K() ? 3840 : mode == Fast720 ? 1280 : (mode == None ? 0 : 1920); }
     static QString modeName(Mode m);
+    // Разделение режима на «качество» (высота цели: 0/720/1080/2160) и «модель»
+    // (0 — быстро без нейросети, 1 — нейросеть, 2 — нейросеть для кино)
+    static int qualityOf(Mode m);
+    static int modelKindOf(Mode m);
+    static Mode modeFor(int height, int modelKind);
 };
 
 struct ConversionTask {

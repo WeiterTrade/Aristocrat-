@@ -11,6 +11,8 @@
 #include "core/Tools.h"
 
 #include <QComboBox>
+#include <QCheckBox>
+#include <QSignalBlocker>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -175,21 +177,26 @@ TaskCard::TaskCard(const TaskPtr &task, QWidget *parent)
     m_audio = new QComboBox(this);
     m_audio->setMinimumWidth(180);
     m_audio->setToolTip(T("Звуковая дорожка"));
-    m_upscale = new QComboBox(this);
-    m_upscale->setToolTip(T("Апскейл — увеличение разрешения (для старых кассет)"));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::None), int(UpscaleOptions::None));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::Fast720), int(UpscaleOptions::Fast720));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::Fast1080), int(UpscaleOptions::Fast1080));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::Fast4K), int(UpscaleOptions::Fast4K));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::AI1080), int(UpscaleOptions::AI1080));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::AI4K), int(UpscaleOptions::AI4K));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::AI1080Film), int(UpscaleOptions::AI1080Film));
-    m_upscale->addItem(Ui::icon("upscale"), UpscaleOptions::modeName(UpscaleOptions::AI4KFilm), int(UpscaleOptions::AI4KFilm));
-    m_upscale->setItemData(m_upscale->count() - 2, T("Для живых съёмок и старых фильмов: естественнее лица и детали, но медленнее"), Qt::ToolTipRole);
-    m_upscale->setItemData(m_upscale->count() - 1, T("Для живых съёмок и старых фильмов: естественнее лица и детали, но медленнее"), Qt::ToolTipRole);
-    m_upscale->insertSeparator(m_upscale->count());
-    m_upscale->addItem(T("☐ Восстановление VHS"), 100);
-    for (QComboBox *c : {m_subs, m_audio, m_upscale}) {
+    // Качество (разрешение) отдельной графой
+    m_res = new QComboBox(this);
+    m_res->setToolTip(T("Качество — до какого разрешения увеличить"));
+    m_res->addItem(Ui::icon("upscale"), T("Без апскейла"), 0);
+    m_res->addItem(Ui::icon("upscale"), T("720p"), 720);
+    m_res->addItem(Ui::icon("upscale"), T("1080p"), 1080);
+    m_res->addItem(Ui::icon("upscale"), T("4K"), 2160);
+    // Модель отдельной графой рядом
+    m_model = new QComboBox(this);
+    m_model->setToolTip(T("Модель увеличения"));
+    m_model->addItem(T("Быстро"), 0);
+    m_model->addItem(T("Нейросеть"), 1);
+    m_model->addItem(T("Нейросеть для кино"), 2);
+    m_model->setItemData(0, T("Простое масштабирование без нейросети — быстро, работает на любом ПК"), Qt::ToolTipRole);
+    m_model->setItemData(1, T("Лёгкая нейромодель — для мультфильмов и мягкого источника; на живом кино может сглаживать"), Qt::ToolTipRole);
+    m_model->setItemData(2, T("Для живых съёмок и старых фильмов: естественнее лица и детали, но медленнее и требовательнее к видеопамяти"), Qt::ToolTipRole);
+    // Восстановление VHS — отдельной галочкой
+    m_vhs = new QCheckBox(T("ВХС"), this);
+    m_vhs->setToolTip(T("Восстановление VHS/Video8/DVD: убирает «гребёнку», шум, цветовые помехи, дрожащую полосу и добавляет резкости"));
+    for (QComboBox *c : {m_subs, m_audio, m_res, m_model}) {
         c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         c->setMinimumContentsLength(12);
     }
@@ -199,7 +206,9 @@ TaskCard::TaskCard(const TaskPtr &task, QWidget *parent)
     info->setIcon(Ui::icon("info", true));
     opts->addWidget(m_subs);
     opts->addWidget(m_audio);
-    opts->addWidget(m_upscale);
+    opts->addWidget(m_res);
+    opts->addWidget(m_model);
+    opts->addWidget(m_vhs);
     opts->addWidget(info);
     opts->addStretch();
 
@@ -307,19 +316,25 @@ TaskCard::TaskCard(const TaskPtr &task, QWidget *parent)
         refresh();
         emit changed();
     });
-    connect(m_upscale, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
-        const int v = m_upscale->itemData(idx).toInt();
-        if (v == 100) {
-            m_task->upscale.vhsRestore = !m_task->upscale.vhsRestore;
+    auto applyUpscale = [this] {
+        const int h = m_res->currentData().toInt();
+        const int kind = m_model->currentData().toInt();
+        const auto mode = UpscaleOptions::modeFor(h, kind);
+        if (UpscaleOptions{mode}.isAI() && !Tools::hasRealesrgan()) {
+            Ui::message(this, T("Нейросетевой апскейл"),
+                        T("Модуль Real-ESRGAN не найден.<br><br>Положите папку realesrgan (с файлом realesrgan-ncnn-vulkan "
+                          "и папкой models) в папку tools рядом с программой. Пока можно использовать быстрый апскейл."));
+            m_task->upscale.mode = UpscaleOptions::modeFor(h, 0); // откат на «быстро»
         } else {
-            const auto mode = UpscaleOptions::Mode(v);
-            if (UpscaleOptions{mode}.isAI() && !Tools::hasRealesrgan()) {
-                Ui::message(this, T("Нейросетевой апскейл"),
-                            T("Модуль Real-ESRGAN не найден.<br><br>Положите папку realesrgan (с файлом realesrgan-ncnn-vulkan "
-                                           "и папкой models) в папку tools рядом с программой. Пока можно использовать быстрый апскейл."));
-            }
             m_task->upscale.mode = mode;
         }
+        refresh();
+        emit changed();
+    };
+    connect(m_res, QOverload<int>::of(&QComboBox::activated), this, [applyUpscale](int) { applyUpscale(); });
+    connect(m_model, QOverload<int>::of(&QComboBox::activated), this, [applyUpscale](int) { applyUpscale(); });
+    connect(m_vhs, &QCheckBox::toggled, this, [this](bool on) {
+        m_task->upscale.vhsRestore = on;
         refresh();
         emit changed();
     });
@@ -421,21 +436,21 @@ void TaskCard::refresh()
     m_dstDur->setText(formatDuration(t.effectiveDuration()));
     m_dstSize->setText(t.probed ? formatSize(t.estimatedBytes()) : QStringLiteral("…"));
 
-    // Подписи апскейла
+    // Качество + модель двумя графами
     const bool video = mi.hasVideo && !t.preset.isAudioOnly();
-    m_upscale->setEnabled(video);
-    const int idx = m_upscale->findData(int(t.upscale.mode));
-    m_upscale->setCurrentIndex(qMax(0, idx));
-    const int vhsIdx = m_upscale->findData(100);
-    if (vhsIdx >= 0)
-        m_upscale->setItemText(vhsIdx, (t.upscale.vhsRestore ? QStringLiteral("☑ ") : QStringLiteral("☐ ")) + T("Восстановление VHS"));
-    if (t.upscale.vhsRestore && idx >= 0)
-        m_upscale->setItemText(idx, UpscaleOptions::modeName(t.upscale.mode) + QStringLiteral(" + VHS"));
-    for (int i = 0; i < m_upscale->count(); ++i) {
-        const int v = m_upscale->itemData(i).toInt();
-        if (i != idx && v >= 0 && v <= 4)
-            m_upscale->setItemText(i, UpscaleOptions::modeName(UpscaleOptions::Mode(v)));
+    const int h = UpscaleOptions::qualityOf(t.upscale.mode);
+    const int kind = UpscaleOptions::modelKindOf(t.upscale.mode);
+    {
+        QSignalBlocker b1(m_res), b2(m_model), b3(m_vhs);
+        m_res->setCurrentIndex(qMax(0, m_res->findData(h)));
+        m_model->setCurrentIndex(qMax(0, m_model->findData(kind)));
+        m_vhs->setChecked(t.upscale.vhsRestore);
     }
+    // Модель имеет смысл только для 1080p/4K; для «Без апскейла» и 720p — отключаем
+    const bool modelUsable = video && (h == 1080 || h == 2160);
+    m_res->setEnabled(video);
+    m_model->setEnabled(modelUsable);
+    m_vhs->setEnabled(video);
     m_editTools->setEnabled(t.probed && mi.hasVideo);
 
     const bool busy = t.status == ConversionTask::Running || t.status == ConversionTask::Waiting;
@@ -458,8 +473,12 @@ void TaskCard::refresh()
         }
     }
     for (QWidget *w : {static_cast<QWidget *>(m_formatBtn), static_cast<QWidget *>(m_subs), static_cast<QWidget *>(m_audio),
-                       static_cast<QWidget *>(m_upscale), static_cast<QWidget *>(m_dstSize), m_editTools})
-        w->setEnabled(!busy && t.probed && (w != m_upscale || video) && (w != m_editTools || mi.hasVideo));
+                       static_cast<QWidget *>(m_dstSize), m_editTools})
+        w->setEnabled(!busy && t.probed && (w != m_editTools || mi.hasVideo));
+    const bool editable = !busy && t.probed;
+    m_res->setEnabled(editable && video);
+    m_model->setEnabled(editable && modelUsable);
+    m_vhs->setEnabled(editable && video);
 
     if (t.probed && !mi.ok) {
         m_status->setText(mi.error);

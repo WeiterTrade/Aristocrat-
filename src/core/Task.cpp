@@ -30,6 +30,41 @@ QString UpscaleOptions::modeName(Mode m)
     return {};
 }
 
+int UpscaleOptions::qualityOf(Mode m)
+{
+    switch (m) {
+    case None: return 0;
+    case Fast720: return 720;
+    case Fast1080:
+    case AI1080:
+    case AI1080Film: return 1080;
+    case Fast4K:
+    case AI4K:
+    case AI4KFilm: return 2160;
+    }
+    return 0;
+}
+
+int UpscaleOptions::modelKindOf(Mode m)
+{
+    switch (m) {
+    case AI1080:
+    case AI4K: return 1;        // нейросеть (лёгкая модель)
+    case AI1080Film:
+    case AI4KFilm: return 2;    // нейросеть для кино (x4plus)
+    default: return 0;         // быстро, без нейросети
+    }
+}
+
+UpscaleOptions::Mode UpscaleOptions::modeFor(int height, int modelKind)
+{
+    if (height <= 0) return None;
+    if (height <= 720) return Fast720;              // для 720p только быстрый режим
+    if (height <= 1080)
+        return modelKind == 2 ? AI1080Film : modelKind == 1 ? AI1080 : Fast1080;
+    return modelKind == 2 ? AI4KFilm : modelKind == 1 ? AI4K : Fast4K;
+}
+
 double ConversionTask::effectiveDuration() const
 {
     double end = edit.trimEnd > 0 ? qMin(edit.trimEnd, info.duration) : info.duration;
