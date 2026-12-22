@@ -312,7 +312,7 @@ QString CloudUploadPage::hranRoot() const
         return saved;
 #ifdef Q_OS_WIN
     for (const QStorageInfo &s : QStorageInfo::mountedVolumes()) {
-        const QString n = s.displayName() + QLatin1Char(' ') + QString::fromUtf8(s.name());
+        const QString n = s.displayName() + QLatin1Char(' ') + s.name();
         if (n.contains(QStringLiteral("\u0425\u0440\u0430\u043d\u0438\u043b\u0438\u0449\u0435")) || n.contains(QStringLiteral("Aristocrat Storage")))
             return s.rootPath();
     }
