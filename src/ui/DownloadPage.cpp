@@ -290,7 +290,7 @@ void AnalyzeDialog::onAnalyzed(int code)
                                                                                                    : QStringLiteral("%1p").arg(label);
         add(name, h);
     }
-    add(T("Только звук (MP3)"), -100);
+    add(T("Только звук (AAC)"), -100);
     first->setChecked(true);
     m_ok->setEnabled(true);
     adjustSize();
@@ -395,7 +395,7 @@ void DownloadCard::refresh()
     m_title->setToolTip(d.url);
     QStringList meta;
     if (!d.site.isEmpty()) meta << d.site;
-    meta << (d.audioOnly ? QStringLiteral("MP3") : d.height > 0 ? QStringLiteral("%1p").arg(d.height) : T("лучшее качество"));
+    meta << (d.audioOnly ? QStringLiteral("AAC") : d.height > 0 ? QStringLiteral("%1p").arg(d.height) : T("лучшее качество"));
     if (d.duration > 0) meta << formatDuration(d.duration);
     if (d.total > 0) meta << formatSize(d.total);
     m_meta->setText(meta.join(QStringLiteral(" · ")));
@@ -989,10 +989,12 @@ void DownloadPage::startItem(const DownloadPtr &item)
                      : QStringLiteral("%(title).120B [%(id)s].%(ext)s"));
     if (m_fast->isChecked())
         a << "--concurrent-fragments" << "8";
-    if (item->audioTrack) {   // дорожка для MKV релиза — без пережатия, если звук уже AAC
-        a << "-f" << "ba/b" << "-x" << "--audio-format" << "m4a";
+    if (item->audioTrack) {   // дорожка для MKV релиза — в AAC
+        // ba — отдельная аудиодорожка, если есть; иначе worst — самый лёгкий вариант
+        // (а не всё видео целиком), из него вытаскиваем звук. Так не качаем десятки ГБ.
+        a << "-f" << "ba/worst" << "-x" << "--audio-format" << "m4a" << "--audio-quality" << "0";
     } else if (item->audioOnly) {
-        a << "-f" << "ba/b" << "-x" << "--audio-format" << "mp3" << "--audio-quality" << "0";
+        a << "-f" << "ba/worst" << "-x" << "--audio-format" << "m4a" << "--audio-quality" << "0";
     } else {
         a << "-f" << "bv*+ba/b" << "--merge-output-format" << "mp4/mkv";
         a << "-S" << (item->height > 0 ? QStringLiteral("res:%1,ext:mp4:m4a").arg(item->height) : QStringLiteral("ext:mp4:m4a"));

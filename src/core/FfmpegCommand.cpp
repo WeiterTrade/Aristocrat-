@@ -245,12 +245,22 @@ QStringList videoCodecArgs(const ConversionTask &t, bool hwAccel)
         if (br > 0) a << "-b:v" << QStringLiteral("%1k").arg(br);
     }
 
-    // Опорный кадр каждые 2 секунды — чтобы медиасервер мог быстро нарезать и
-    // перематывать поток. Без этого записи с редкими ключевыми кадрами (особенно
-    // старые/ВХС) подвисают при воспроизведении через сервер.
+    // Опорный кадр каждые ~2 секунды — чтобы медиасервер мог быстро нарезать и
+    // перематывать поток. Без этого записи с редкими ключевыми кадрами подвисают
+    // при воспроизведении через сервер.
+    // ВАЖНО: force_key_frames аппаратные кодировщики (NVENC/QSV/AMF/VAAPI) игнорируют,
+    // поэтому ОБЯЗАТЕЛЬНО задаём интервал через -g (его они уважают), а для
+    // программного x264/x265 добавляем точную привязку по времени.
     if (vc == QLatin1String("libx264") || vc == QLatin1String("libx265")
-        || hw.startsWith("h264") || hw.startsWith("hevc"))
-        a << "-force_key_frames" << "expr:gte(t,n_forced*2)";
+        || hw.startsWith("h264") || hw.startsWith("hevc")) {
+        double ofps = t.preset.fps > 0 ? double(t.preset.fps) : (t.info.fps > 0 ? t.info.fps : 25.0);
+        int gop = qRound(ofps * 2.0);
+        if (gop < 12)
+            gop = 48;
+        a << "-g" << QString::number(gop);
+        if (hw.isEmpty())
+            a << "-force_key_frames" << "expr:gte(t,n_forced*2)";
+    }
 
     if ((vc == QLatin1String("libx265") || hw.startsWith("hevc"))
         && (ext == QLatin1String("mp4") || ext == QLatin1String("mov") || ext == QLatin1String("m4v")))
