@@ -168,6 +168,24 @@ jobs:
           for ($i = 0; $i -lt $b64.Length; $i += 8000) { Write-Host $b64.Substring($i, [Math]::Min(8000, $b64.Length - $i)) }
           Write-Host "SCREENSHOT_END"
 
+      - name: Установщик
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'VERSION (\d+\.\d+\.\d+) LANGUAGES').Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q "/DVERSION=$version" "/DFILES=$PWD\dist\Aristocrat Видеоконвертер" "/O$PWD\setup" packaging\windows\setup.iss
+          if ($LASTEXITCODE) { throw 'Установщик не собрался' }
+          # Тихая установка, как её делает магазин: программа есть в списке и открывается.
+          $setup = (Get-ChildItem setup\*.exe).FullName
+          $p = Start-Process $setup '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -PassThru; $null = $p.Handle
+          if (!$p.WaitForExit(300000) -or $p.ExitCode) { throw 'Установка не прошла' }
+          $entry = Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Aristocrat Видеоконвертер'
+          $app = Start-Process $entry.DisplayIcon -PassThru; Start-Sleep 15
+          if ($app.HasExited) { throw 'Установленная программа закрылась' }
+          Stop-Process -Id $app.Id -Force
+          "Установщик $($entry.DisplayVersion), $([int]((Get-Item $setup).Length / 1MB)) МБ, программа открылась"
+
       - uses: actions/upload-artifact@v4
         with:
           name: AristocratVideoConverter-Windows-x64
@@ -182,7 +200,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: AristocratVideoConverter-Windows-x64.zip
+          files: |
+            AristocratVideoConverter-Windows-x64.zip
+            setup/*.exe
 
   linux:
     name: Linux (AppImage)
@@ -267,6 +287,15 @@ jobs:
             -d AppDir/usr/share/applications/aristocrat-video-converter.desktop \
             -i AppDir/usr/share/icons/hicolor/256x256/apps/aristocrat-video-converter.png
           mv Aristocrat*.AppImage "Aristocrat Видеоконвертер-x86_64.AppImage"
+
+      - name: Пакеты DEB и RPM
+        run: |
+          sudo apt-get install -y rpm > /dev/null
+          version=$(sed -n 's/.*VERSION \([0-9.]*\) LANGUAGES.*/\1/p' CMakeLists.txt)
+          bash packaging/linux/packages.sh AppDir "$version" packages
+          ls -la packages
+          sudo apt-get install -y ./packages/*.deb xvfb > /dev/null
+          xvfb-run -a bash -c 'aristocrat-video-converter > deb.log 2>&1 & sleep 12; kill -0 $! || { cat deb.log; exit 1; }; kill $!'
 
       - name: Проверка ИИ-озвучки (английская речь → «Русский (ИИ)», главы целы, без дублей)
         continue-on-error: true
@@ -511,4 +540,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: "Aristocrat Видеоконвертер-x86_64.AppImage"
+          files: |
+            Aristocrat Видеоконвертер-x86_64.AppImage
+            packages/*
