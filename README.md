@@ -24,10 +24,14 @@
 
 ## Скачать
 
-Готовые сборки появляются во вкладке **Actions** после каждого изменения, а для отмеченных версий (тегов `v*`) — в **Releases**:
+Версии лежат в **Releases**, проверочные сборки после каждого изменения во вкладке **Actions**:
 
-- `AristocratVideoConverter-Windows-x64`: папка с программой, распакуйте и запустите `AristocratVideoConverter.exe`;
-- `AristocratVideoConverter-x86_64.AppImage`: для Linux, сделайте файл исполняемым и запустите.
+- `AristocratVideoConverter-Setup-<версия>.exe`: установщик для Windows, права администратора не нужны;
+- `AristocratVideoConverter-Windows-x64.zip`: та же программа папкой, без установки;
+- `aristocrat-video-converter_<версия>_amd64.deb` и `aristocrat-video-converter-<версия>.x86_64.rpm`: пакеты для Linux;
+- `*.AppImage`: для Linux без установки, сделайте файл исполняемым и запустите.
+
+Новую версию выпускает тег: поменяйте `VERSION` в `CMakeLists.txt` и отправьте тег `v<версия>`. Магазин Aristocrat Store подхватит её сам.
 
 FFmpeg и Real-ESRGAN уже лежат в папке `tools` внутри сборки.
 
