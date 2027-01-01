@@ -31,7 +31,7 @@
 - `aristocrat-video-converter_<версия>_amd64.deb` и `aristocrat-video-converter-<версия>.x86_64.rpm`: пакеты для Linux;
 - `*.AppImage`: для Linux без установки, сделайте файл исполняемым и запустите.
 
-Новую версию выпускает тег: поменяйте `VERSION` в `CMakeLists.txt` и отправьте тег `v<версия>`. Магазин Aristocrat Store подхватит её сам.
+Чтобы выпустить новую версию, поменяйте `VERSION` в `CMakeLists.txt` и запустите во вкладке **Actions** сборку с галочкой «Выпустить» (или отправьте тег `v<версия>`). Магазин Aristocrat Store подхватит её сам.
 
 FFmpeg и Real-ESRGAN уже лежат в папке `tools` внутри сборки.
 
